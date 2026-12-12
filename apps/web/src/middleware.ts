@@ -21,6 +21,7 @@ export const onRequest = defineMiddleware((context, next) => {
   // Every other hostname (old subdomains, www) redirects permanently to the canonical domain.
   if (url.hostname !== "grantledger.eu" && url.hostname !== "localhost" && !url.hostname.endsWith(".workers.dev")) {
     url.hostname = "grantledger.eu";
+    url.protocol = "https:";
     return Response.redirect(url.toString(), 301);
   }
   // Plain HTTP on the canonical domain redirects to HTTPS, so no page exists at two addresses. Local runs of the
