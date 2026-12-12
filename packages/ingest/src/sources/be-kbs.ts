@@ -35,8 +35,11 @@ interface Response { info?: { page?: { num_pages?: number } }; records?: { page?
 
 const plain = (html: string | undefined) => (html ? stripHtml(html).replace(/ /g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim() : "");
 
-async function get(url: string): Promise<string> {
+// The search index keeps a call for a while after its page is taken down (seen for eleven nights in December 2026,
+// with a newer copy of the call listed beside it): such a page answers 404 and the record is left out.
+async function get(url: string): Promise<string | null> {
   const res = await fetch(url, { headers: UA, redirect: "follow" });
+  if (res.status === 404) return null;
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return res.text();
 }
@@ -111,9 +114,10 @@ export const beKbs: Source = {
     // The French list is never empty: the foundation publishes every call in French or Dutch.
     if (records.length === 0 && lang === "fr" && c.page === 1) throw new Error("King Baudouin Foundation returned no open calls in French (bot challenge or changed API?)");
     const seen = new Set(c.seen);
-    const kept = records.filter((r) => r.language_incomplete !== "1" && /^https:\/\//.test(r.url) && !seen.has(r.nid) && seen.add(r.nid));
-    const pages = await mapLimit(kept, 2, (r) => get(r.url));
-    const grants = kept.map((r, i) => normalize(r, pages[i] as string));
+    const listed = records.filter((r) => r.language_incomplete !== "1" && /^https:\/\//.test(r.url) && !seen.has(r.nid) && seen.add(r.nid));
+    const pages = await mapLimit(listed, 2, (r) => get(r.url));
+    const kept = listed.filter((_, i) => pages[i] !== null);
+    const grants = listed.flatMap((r, i) => (pages[i] === null ? [] : [normalize(r, pages[i] as string)]));
     const more = records.length > 0 && c.page < (data.info.page.num_pages ?? 0);
     const next: Cursor | null = more ? { lang: c.lang, page: c.page + 1, seen: [...seen] } : c.lang + 1 < LANGS.length ? { lang: c.lang + 1, page: 1, seen: [...seen] } : null;
     return { grants, raws: kept.map((r) => ({ source_id: r.nid, payload: r })), next: next ? JSON.stringify(next) : null };

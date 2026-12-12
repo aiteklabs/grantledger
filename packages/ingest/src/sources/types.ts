@@ -9,6 +9,9 @@ export interface RawRecord {
 export interface Page {
   grants: Grant[];
   raws: RawRecord[];
+  // Ids of calls the publisher lists but whose page could not be read this time. The stored record stays as it
+  // is and counts as seen, so the reconcile step does not close it.
+  alive?: string[];
   // Opaque cursor for the next page, null when done.
   next: string | null;
 }

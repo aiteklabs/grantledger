@@ -1,16 +1,18 @@
 import type { Grant } from "@grantledger/schema";
-import { decodeEntities, fetchHtml, mapLimit, statusFromDates, stripHtml, toIso } from "../util";
+import { decodeEntities, fetchHtml, mapLimit, statusFromDates, stripHtml } from "../util";
 import type { Page, Source } from "./types";
 
 // Denmark, Novo Nordisk Fonden (Novo Nordisk Foundation): research grants, fellowships and teaching prizes.
-// The grants page loads its cards from admin-ajax.php?action=content_api&type=grants&status=open (robots.txt allows
-// admin-ajax.php): one HTML fragment with every call that has not closed yet, the ones that open later included
-// (about 38), each with amount, opening and closing time and a link to its page. The Danish site is read: its list
-// holds the Danish-only calls and prizes plus the calls published in English only (28 of them on the /en/ site,
-// which misses the rest), so the language is set per card. Each call page adds purpose, eligibility, funding and the
-// guidelines PDF. Calls for invited applicants are left out. Cloudflare sits in front of the site.
+// The grants page (rebuilt in December 2026, no longer WordPress) renders its cards on the server: the open calls
+// (about 33), each with amount, opening and closing time and a link to its page, then the closed calls, newest
+// deadline first, which carry their own card class. A call that opens later is filed with the closed ones, so a
+// closed card is kept while its deadline is ahead and left out otherwise. The Danish site is
+// read: its list holds the calls written in Danish plus the calls published in English only (the /en/ site shows
+// the same calls under other addresses), so the language is set per card. Each call page adds purpose,
+// eligibility, funding and the guidelines PDF. Calls for invited applicants are left out. Cloudflare sits in front
+// of the site.
 const SITE = "https://novonordiskfonden.dk";
-const LIST_URL = `${SITE}/wp/wp-admin/admin-ajax.php?action=content_api&type=grants&status=open`;
+const LIST_URL = `${SITE}/grant`;
 const LICENSE = "Novo Nordisk Fonden public grant information (novonordiskfonden.dk)";
 const UA = { "user-agent": "Mozilla/5.0 (compatible; grantledger/0.1; +https://grantledger.eu)", accept: "text/html,application/xhtml+xml", "accept-language": "da-DK,da;q=0.9,en;q=0.8" };
 const MONTHS = ["jan", "feb", "mar", "apr", "ma", "jun", "jul", "aug", "sep", "o", "nov", "dec"];
@@ -19,9 +21,9 @@ const BATCH = 12;
 
 interface Cursor { offset: number }
 
-interface Card { id: string; url: string; onSite: boolean; title: string; lang: "da" | "en"; recurring: string; fields: { label: string; value: string }[] }
+interface Card { id: string; url: string; onSite: boolean; title: string; lang: "da" | "en"; recurring: string; closedCard: boolean; fields: { label: string; value: string }[] }
 
-interface Detail { header: { label: string; value: string }[]; about: { label: string; value: string }[]; body: string; documents: Grant["documents"]; modified: string | null }
+interface Detail { header: { label: string; value: string }[]; about: { label: string; value: string }[]; body: string; documents: Grant["documents"] }
 
 const clean = (html: string | undefined) => stripHtml(html ?? "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 
@@ -32,10 +34,12 @@ function pairs(html: string, labelClass: string, valueClass: string): { label: s
 
 function parseCards(html: string): Card[] {
   const cards: Card[] = [];
-  for (const block of html.split('<div class="col-4">').slice(1)) {
-    const title = clean(block.match(/<h3>([\s\S]*?)<\/h3>/)?.[1]);
-    const url = block.match(/<a href="(https:\/\/[^"]+)"[^>]*class="[^"]*nnf-grant-list-card__link/)?.[1];
-    if (!title || !url) continue;
+  // A card is one link; the cards of closed calls have the class nnf-grant-list-card--closed.
+  for (const link of html.matchAll(/<a href="(https:\/\/[^"]+)"\s+class="(nnf-grant-list-card[^"]*)"[^>]*>([\s\S]*?)<\/a>/g)) {
+    const url = link[1] as string;
+    const block = link[3] as string;
+    const title = clean(block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/)?.[1]);
+    if (!title) continue;
     const slug = url.match(/^https:\/\/novonordiskfonden\.dk\/grant\/([^/]+)\/?$/)?.[1];
     const fields: Card["fields"] = [];
     for (const m of block.matchAll(/<li>\s*<h6[^>]*>([\s\S]*?)<\/h6>([\s\S]*?)<\/li>/g)) {
@@ -51,6 +55,7 @@ function parseCards(html: string): Card[] {
       title,
       lang: fields.some((f) => /^(Beløb|Kald åbner|Kald lukker)$/i.test(f.label)) ? "da" : "en",
       recurring: clean(block.match(/nnf-grant-list-card__type--recurring[^>]*>([\s\S]*?)<\/span>/)?.[1]),
+      closedCard: (link[2] as string).includes("nnf-grant-list-card--closed"),
       fields,
     });
   }
@@ -62,13 +67,17 @@ function parseDetail(html: string): Detail {
   const end = html.indexOf("</main>", start);
   // Cloudflare rewrites e-mail addresses into placeholders with a random key on every response.
   const main = html.slice(start === -1 ? 0 : start, end === -1 ? undefined : end).replace(/<a[^>]*email-protection[^>]*>[\s\S]*?<\/a>/g, "").replace(/<span class="__cf_email__"[^>]*>[\s\S]*?<\/span>/g, "");
-  const about = main.match(/<div class="nnf-project-sidebar__block my-medium">([\s\S]*?)<div class="nnf-project-sidebar__block nnf-contact-person">/)?.[1] ?? "";
-  const bodyStart = main.indexOf('<div class="nnf-node-content__body');
-  const bodyEnds = ['<div class="container body-1">', '<div class="nnf-color-block'].map((k) => main.indexOf(k, bodyStart)).filter((i) => i !== -1);
-  const body = bodyStart === -1 ? "" : stripHtml(main.slice(bodyStart, bodyEnds.length ? Math.min(...bodyEnds) : undefined)).replace(/[\u00a0\r]/g, " ").replace(/[ \t]*\n\s*/g, "\n").trim();
+  // The sidebar block before the contact persons (names and photos, left out).
+  const about = main.match(/<div class="nnf-project-sidebar__block">([\s\S]*?)(?:<div class="nnf-project-sidebar__block |<div class="grant-body__spacer">)/)?.[1] ?? "";
+  const bodyStart = main.indexOf('<div class="grant-body__content">');
+  // Some pages end with a ribbon of cards that link to other pages of the site.
+  const bodyEnd = main.indexOf('<section class="nnf-ribbon', bodyStart);
+  const body = bodyStart === -1 ? "" : stripHtml(main.slice(bodyStart, bodyEnd === -1 ? undefined : bodyEnd)).replace(/[\u00a0\r]/g, " ").replace(/[ \t]*\n\s*/g, "\n").trim();
   const documents: Grant["documents"] = [];
-  for (const m of main.matchAll(/<a[^>]+href="(https:\/\/novonordiskfonden\.dk\/[^"]+\.(?:pdf|docx?|xlsx?))"[^>]*>([\s\S]*?)<\/a>/gi)) {
-    const url = decodeEntities(m[1] as string).replace("novonordiskfonden.dk//", "novonordiskfonden.dk/");
+  // The guidelines are linked with the full address on some pages and from the site root ("/storage/media/...") on others.
+  for (const m of main.matchAll(/<a[^>]+href="((?:https:\/\/novonordiskfonden\.dk)?\/[^"]+\.(?:pdf|docx?|xlsx?))"[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = decodeEntities(m[1] as string);
+    const url = (href.startsWith("/") ? `${SITE}${href}` : href).replace("novonordiskfonden.dk//", "novonordiskfonden.dk/");
     const title = clean(m[2]);
     if (title && !documents.some((d) => d.url === url)) documents.push({ title, url });
   }
@@ -77,7 +86,6 @@ function parseDetail(html: string): Detail {
     about: pairs(about, "nnf-project-sidebar__label", "nnf-project-sidebar__data"),
     body,
     documents,
-    modified: toIso(html.match(/<meta property="article:modified_time" content="([^"]+)"/)?.[1]),
   };
 }
 
@@ -148,7 +156,7 @@ function normalize(card: Card, d: Detail | null): Grant {
     opens_at: opens,
     closes_at: closes,
     documents: d?.documents ?? [],
-    source_updated_at: d?.modified ?? null,
+    source_updated_at: null,
   };
 }
 
@@ -160,7 +168,10 @@ export const dkNovoNordisk: Source = {
   },
   async fetchPage(cursor): Promise<Page> {
     const { offset } = JSON.parse(cursor) as Cursor;
-    const cards = parseCards(await fetchHtml(LIST_URL, UA)).filter((c) => !/invited applicants|inviterede ansøgere/i.test(c.title));
+    const now = new Date().toISOString();
+    const cards = parseCards(await fetchHtml(LIST_URL, UA))
+      .filter((c) => !c.closedCard || (nnfDate(c.fields.find((f) => /^(Call closes|Kald lukker)/i.test(f.label))?.value, "23:59:59") ?? "") > now)
+      .filter((c) => !/invited applicants|inviterede ansøgere/i.test(c.title));
     if (cards.length === 0) throw new Error("Novo Nordisk Fonden returned no open grants (bot challenge or layout change?)");
     const batch = cards.slice(offset, offset + BATCH);
     const details = await mapLimit(batch, 2, async (card) => (card.onSite ? parseDetail(await fetchHtml(card.url, UA)) : null));

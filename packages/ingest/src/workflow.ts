@@ -49,6 +49,9 @@ export class IngestWorkflow extends WorkflowEntrypoint<Env, IngestParams> {
         async () => {
           const page = await source.fetchPage(current);
           const res = await upsertGrants(this.env.DB, this.env.RAW, page.grants, page.raws);
+          if (page.alive?.length) {
+            await this.env.DB.prepare(`UPDATE grants SET last_seen_at = ? WHERE id IN (${page.alive.map(() => "?").join(", ")})`).bind(new Date().toISOString(), ...page.alive).run();
+          }
           await this.env.DB.prepare("UPDATE ingest_runs SET cursor = ?, pages = pages + 1, upserted = upserted + ?, changed = changed + ? WHERE id = ?")
             .bind(page.next, res.upserted, res.changed, runId)
             .run();

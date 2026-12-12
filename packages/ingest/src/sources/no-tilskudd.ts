@@ -143,7 +143,7 @@ function dayEnd(date: string): string {
   return `${date}T23:59:59.000Z`;
 }
 
-async function fetchScheme(id: number): Promise<{ version: PublishedVersion | null; completed: boolean; updated: string | null }> {
+async function fetchScheme(id: number): Promise<{ version: PublishedVersion | null; completed: boolean; updated: string | null } | null> {
   // From datacenter networks the publisher's gateway answers 404 or 504 for a scheme page now and then, and serves
   // the same page a moment later: three tries before the crawl gives up.
   for (let attempt = 0; ; attempt++) {
@@ -151,19 +151,20 @@ async function fetchScheme(id: number): Promise<{ version: PublishedVersion | nu
       const html = await fetchHtml(`${HOST}/ordning/${dtId(id)}`, UA);
       const json = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/)?.[1];
       const scheme = json ? (JSON.parse(json) as SchemePage).props?.pageProps?.grant?.grantScheme : null;
-      // Now and then the page arrives with status 200 and no scheme in it. Stored from the search item alone, the
-      // record lost its texts and amount for a night and got them back on the next crawl: two changes, two
-      // enrichments. Such a page counts as a failed try.
-      if (!scheme) throw new Error(`Tilskudd.no served ${dtId(id)} without its scheme data`);
-      return { version: scheme.year?.publishedVersion ?? null, completed: scheme.completed ?? false, updated: scheme.year?.updated ?? null };
+      if (scheme) return { version: scheme.year?.publishedVersion ?? null, completed: scheme.completed ?? false, updated: scheme.year?.updated ?? null };
+      // Now and then the site answers a listed scheme with its "not found" page: status 200 and no scheme in it.
+      // Stored from the search item alone, the record lost its texts and amount for a night and got them back on
+      // the next crawl: two changes, two enrichments. The state lasts hours (DT-0031 for four nights in December
+      // 2026), so after the tries the scheme is reported as unread and the caller leaves its stored record alone.
+      if (attempt === 2) return null;
     } catch (err) {
       if (attempt === 2) throw err;
-      await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
     }
+    await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
   }
 }
 
-function normalize(item: SearchItem, detail: Awaited<ReturnType<typeof fetchScheme>>): Grant {
+function normalize(item: SearchItem, detail: NonNullable<Awaited<ReturnType<typeof fetchScheme>>>): Grant {
   const v: PublishedVersion = detail.version ?? item;
   const today = new Date().toISOString().slice(0, 10);
   const deadlines = [...new Set([...(v.deadlines ?? []), ...(v.currentDeadline ? [v.currentDeadline] : [])])].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
@@ -253,8 +254,12 @@ export const noTilskudd: Source = {
     if (all.length === 0) throw new Error("Tilskudd.no search returned no schemes");
     const items = all.slice(offset, offset + PAGE_SIZE);
     const details = await mapLimit(items, 4, (item) => fetchScheme(item.id));
-    const grants = items.map((item, i) => normalize(item, details[i]!));
-    const raws = items.map((item, i) => ({ source_id: dtId(item.id), payload: { search: item, scheme: details[i]!.version } }));
-    return { grants, raws, next: offset + PAGE_SIZE < all.length ? String(offset + PAGE_SIZE) : null };
+    const unread = items.filter((_, i) => !details[i]);
+    // One or two unread schemes a night is the publisher's passing fault; a quarter of a page is a changed site.
+    if (unread.length > items.length / 4) throw new Error(`Tilskudd.no served ${dtId(unread[0]!.id)} without its scheme data`);
+    const read = items.flatMap((item, i) => (details[i] ? [{ item, detail: details[i] }] : []));
+    const grants = read.map((r) => normalize(r.item, r.detail));
+    const raws = read.map((r) => ({ source_id: dtId(r.item.id), payload: { search: r.item, scheme: r.detail.version } }));
+    return { grants, raws, alive: unread.map((item) => `no_tilskudd:${dtId(item.id)}`), next: offset + PAGE_SIZE < all.length ? String(offset + PAGE_SIZE) : null };
   },
 };
