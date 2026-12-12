@@ -5,6 +5,7 @@ import { getGrant, getVersions } from "~/lib/db";
 import { COUNTRY_NAMES, FUNDING_TYPE_LABELS, SOURCE_NAMES, fmtDate, fmtMoney } from "~/lib/format";
 import { t } from "~/i18n";
 import { hasPartnerSearch } from "~/lib/partners";
+import { MIN_TEXT_LENGTH } from "~/lib/sitemap";
 
 export const prerender = false;
 const d = t(Astro.locals.locale);
@@ -18,6 +19,8 @@ const statusLabel = { open: d.status_open, forthcoming: d.status_forthcoming, cl
 // The English summary from the offline enrichment, when the record has one: it leads the page, the search snippet
 // and the structured data, so a reader who does not know the publisher's language sees what the call is.
 const brief = g.e_summary_en?.trim() || null;
+// A notice of a few lines is kept out of search engines, by the rule that keeps it out of the sitemaps.
+const short = (g.summary ?? "").length < MIN_TEXT_LENGTH;
 const jsonLd = {
   "@context": "https://schema.org",
   "@type": "MonetaryGrant",
@@ -29,7 +32,7 @@ const jsonLd = {
   sameAs: g.source_url,
 };
 ---
-<Base title={g.title} description={(brief ?? g.summary ?? g.title).replace(/\s+/g, " ").slice(0, 160)} jsonLd={jsonLd} contentLang={g.title_lang}>
+<Base title={g.title} description={(brief ?? g.summary ?? g.title).replace(/\s+/g, " ").slice(0, 160)} jsonLd={jsonLd} contentLang={g.title_lang} noindex={short}>
   <div class="wrap detail">
     <article>
       <span class="kicker">{SOURCE_NAMES[g.source] ?? g.source} · <span class={`tag ${status}`}>{statusLabel}</span>{g.consortium && <> · <span class={`tag ${g.consortium === "single" ? "fit" : "not_yet"}`}>{g.consortium === "single" ? d.consortium_single : d.consortium_required}</span></>}</span>

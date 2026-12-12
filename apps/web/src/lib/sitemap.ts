@@ -3,8 +3,10 @@ import { localePath, locales } from "~/i18n";
 export const GRANTS_PER_SITEMAP = 5000;
 // Calls listed in the sitemaps: open or forthcoming, with at least 300 characters of publisher text. In December
 // 2026 Google had indexed 3,500 of 26,000 listed pages and left 22,000 uncrawled; 16,500 of the listed pages were
-// notices of a few lines (14,900 of them from the Spanish BDNS). Those pages stay on the site and in its search.
-export const SITEMAP_GRANTS_WHERE = "status IN ('open','forthcoming') AND (closes_at IS NULL OR closes_at >= date('now')) AND length(summary) >= 300";
+// notices of a few lines (14,900 of them from the Spanish BDNS). Those pages stay on the site and in its search;
+// the grant page marks them noindex with the same length rule.
+export const MIN_TEXT_LENGTH = 300;
+export const SITEMAP_GRANTS_WHERE = `status IN ('open','forthcoming') AND (closes_at IS NULL OR closes_at >= date('now')) AND length(summary) >= ${MIN_TEXT_LENGTH}`;
 
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8"?>';
 
